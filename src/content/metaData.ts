@@ -12,6 +12,25 @@ interface CheckedImage {
 const checkedImages: Map<string, CheckedImage> = new Map();
 
 /**
+ * メタデータ取得失敗の理由
+ * - not_png: PNG画像が見つからない（JPEGなど別形式の可能性）
+ * - error: その他のエラー
+ */
+type MetadataFailReason = 'not_png' | 'error';
+
+/**
+ * メタデータ取得エラー（失敗理由を持つ）
+ */
+class MetadataFetchError extends Error {
+  reason: MetadataFailReason;
+
+  constructor(message: string, reason: MetadataFailReason) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+/**
  * メタデータの有無を判定
  */
 function hasValidMetadata(metadata: any): boolean {
@@ -33,6 +52,15 @@ function createErrorMetadata(isNotPng: boolean = false): any {
 }
 
 /**
+ * 取得エラーからエラー時のメタデータを生成
+ * PNG画像が見つからない場合は isNotPng を立てる
+ */
+function createErrorMetadataFrom(error: unknown): any {
+  const isNotPng = error instanceof MetadataFetchError && error.reason === 'not_png';
+  return createErrorMetadata(isNotPng);
+}
+
+/**
  * 画像URLからオリジナル画像のベースURLを取得
  */
 function getOriginalBaseUrl(imgUrl: string): string | null {
@@ -50,13 +78,13 @@ function getOriginalBaseUrl(imgUrl: string): string | null {
  */
 function prepareOriginalImageUrls(originalBaseUrl: string | null): string[] {
   const originalImages: string[] = [];
-  
+
   if (originalBaseUrl) {
     CONFIG.IMAGE_FORMATS.forEach(format => {
       originalImages.push(`${originalBaseUrl}.${format}`);
     });
   }
-  
+
   return originalImages;
 }
 
@@ -65,7 +93,7 @@ function prepareOriginalImageUrls(originalBaseUrl: string | null): string[] {
  */
 async function fetchMetadata(imageUrls: string[]): Promise<any> {
   if (!imageUrls || imageUrls.length === 0) {
-    throw new Error('画像URLが指定されていません');
+    throw new MetadataFetchError('画像URLが指定されていません', 'error');
   }
 
   // バックグラウンドスクリプトにメッセージを送信
@@ -74,26 +102,31 @@ async function fetchMetadata(imageUrls: string[]): Promise<any> {
       { type: 'GET_METADATA', imageUrls },
       (response) => {
         if (chrome.runtime.lastError) {
-          reject(chrome.runtime.lastError);
+          reject(new MetadataFetchError(chrome.runtime.lastError.message || 'メッセージ送信に失敗しました', 'error'));
           return;
         }
-        
-        if (response.success) {
+
+        if (response && response.success) {
           resolve(response.metadata);
         } else {
-          reject(new Error(response.error || 'メタデータの取得に失敗しました'));
+          reject(new MetadataFetchError(
+            response?.error || 'メタデータの取得に失敗しました',
+            response?.reason === 'not_png' ? 'not_png' : 'error'
+          ));
         }
       }
     );
   });
 }
 
-export { 
-  hasValidMetadata, 
-  createErrorMetadata, 
+export {
+  MetadataFetchError,
+  hasValidMetadata,
+  createErrorMetadata,
+  createErrorMetadataFrom,
   fetchMetadata,
   getOriginalBaseUrl,
   prepareOriginalImageUrls,
   checkedImages
 };
-export type { CheckedImage };
+export type { CheckedImage, MetadataFailReason };

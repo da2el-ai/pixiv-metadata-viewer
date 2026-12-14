@@ -7,9 +7,6 @@ export const CONFIG = {
     /https:\/\/i\.pximg\.net\/.*\/?img-master\/img\/(.+_p\d+)_(master|square)\d*.jpg/
   ],
   
-  // オリジナル画像URLの生成パターン
-  ORIGINAL_URL_TEMPLATE: 'https://i.pximg.net/img-original/img/$1.$2',
-  
   // 試行する画像形式（優先順）
   // IMAGE_FORMATS: ['png', 'jpg', 'webp'],
   IMAGE_FORMATS: ['png'],

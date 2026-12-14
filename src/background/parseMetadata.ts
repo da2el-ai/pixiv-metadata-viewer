@@ -1,7 +1,6 @@
 /**
  * メタデータの解析を担当するモジュール
  */
-import { sendDebugInfo } from './utils';
 
 /**
  * LSBExtractorクラス - バイナリデータからビットを抽出するためのユーティリティ
@@ -179,59 +178,85 @@ export async function inflateToString(u8: Uint8Array): Promise<string> {
 }
 
 /**
- * PNGのαチャンネルに埋め込まれたメタデータを抽出
- * NovelAIなどで使用されるstealth_pngcompフォーマットに対応
+ * デコード済みの画素データ
  */
-export async function parsePngAlphaChannel(buf: ArrayBuffer): Promise<any | null> {
+export interface DecodedPixels {
+  pixels: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+/**
+ * PNG画像をデコードして画素データを取得
+ * NovelAI・Forge の解析で使い回すため、デコードは1回だけ行う
+ */
+export async function decodePngPixels(buf: ArrayBuffer): Promise<DecodedPixels | null> {
   try {
-    // 画像をデコード
     const blob = new Blob([buf], { type: 'image/png' });
     const imgBitmap = await createImageBitmap(blob);
-    
+
     // OffscreenCanvasを作成して画像を描画
     const canvas = new OffscreenCanvas(imgBitmap.width, imgBitmap.height);
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       throw new Error('2Dコンテキストの取得に失敗しました');
     }
-    
+
     ctx.drawImage(imgBitmap, 0, 0);
     const imageData = ctx.getImageData(0, 0, imgBitmap.width, imgBitmap.height);
-    const pixels = imageData.data;
-    
+    const decoded = {
+      pixels: imageData.data,
+      width: imgBitmap.width,
+      height: imgBitmap.height
+    };
+    imgBitmap.close();
+    return decoded;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * PNGのαチャンネルに埋め込まれたメタデータを抽出
+ * NovelAIなどで使用されるstealth_pngcompフォーマットに対応
+ */
+export async function parsePngAlphaChannel(decoded: DecodedPixels): Promise<any | null> {
+  try {
+    const { pixels, width, height } = decoded;
+
     // αチャンネルの最下位ビットを抽出して転置
-    const transposedAlphaChannel = extractAlphaChannelBits(pixels, imgBitmap.width, imgBitmap.height);
-    
+    const transposedAlphaChannel = extractAlphaChannelBits(pixels, width, height);
+
     // 8ビットごとにバイトにパック
     const packedBytes = packBitsToBytes(transposedAlphaChannel);
-    
+
     // メタデータの抽出
     const reader = new LSBExtractor(packedBytes);
-    
+
     // マジックナンバーの確認
     const magic = "stealth_pngcomp";
     const magicBytes = reader.getNextNBytes(magic.length);
     const readMagic = new TextDecoder().decode(magicBytes);
-    
+
     if (magic !== readMagic) {
       // マジックナンバーが一致しない場合はメタデータなし
       return null;
     }
-    
+
     // データ長の読み取り
     const dataLength = reader.read32BitInteger();
     if (dataLength === null) {
       return null;
     }
-    
+
     // JSONデータの読み取り
     const jsonDataBytes = reader.getNextNBytes(Math.floor(dataLength / 8));
-    
+
     // gzip解凍
     const decompressed = await decompressGzip(jsonDataBytes);
     const jsonText = new TextDecoder().decode(decompressed);
     const jsonData = JSON.parse(jsonText);
-    
+
     // Commentフィールドが文字列の場合はJSONとして解析
     if (jsonData.Comment && typeof jsonData.Comment === 'string') {
       try {
@@ -240,7 +265,7 @@ export async function parsePngAlphaChannel(buf: ArrayBuffer): Promise<any | null
         // 解析に失敗した場合は文字列のまま
       }
     }
-    
+
     // メタデータをitemsフォーマットに変換して返す
     const items = Object.entries(jsonData).map(([key, value]) => {
       return {
@@ -258,108 +283,55 @@ export async function parsePngAlphaChannel(buf: ArrayBuffer): Promise<any | null
 }
 
 /**
+ * ビット列からstealth形式のメタデータテキストを読み取る
+ * マジックナンバーが一致しない場合は null を返す
+ */
+async function readStealthText(bits: Uint8Array): Promise<string | null> {
+  const reader = new LSBExtractor(packBitsToBytes(bits));
+  const result = checkMagicNumber(reader);
+  if (!result.isValid) {
+    return null;
+  }
+
+  // データ長の読み取り
+  const dataLength = reader.read32BitInteger();
+  if (dataLength === null) {
+    return null;
+  }
+
+  // データの読み取り
+  const dataBytes = reader.getNextNBytes(Math.floor(dataLength / 8));
+
+  // 圧縮されている場合は解凍
+  if (result.isCompressed) {
+    const decompressed = await decompressGzip(dataBytes);
+    return new TextDecoder().decode(decompressed);
+  }
+  return new TextDecoder().decode(dataBytes);
+}
+
+/**
  * StableDiffusion Forgeのメタデータを抽出
  * アルファチャンネルモードとRGBモードの両方に対応
  */
-export async function parseStableDiffusionForgeMetadata(buf: ArrayBuffer, tabId?: number): Promise<any | null> {
+export async function parseStableDiffusionForgeMetadata(decoded: DecodedPixels): Promise<any | null> {
   try {
-    // 画像をデコード
-    const blob = new Blob([buf], { type: 'image/png' });
-    const imgBitmap = await createImageBitmap(blob);
-    
-    // OffscreenCanvasを作成して画像を描画
-    const canvas = new OffscreenCanvas(imgBitmap.width, imgBitmap.height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('2Dコンテキストの取得に失敗しました');
-    }
-    
-    ctx.drawImage(imgBitmap, 0, 0);
-    const imageData = ctx.getImageData(0, 0, imgBitmap.width, imgBitmap.height);
-    const pixels = imageData.data;
-    const width = imgBitmap.width;
-    const height = imgBitmap.height;
-    
-    // メタデータを抽出
-    let metadataText: string | null = null;
-    
-    // アルファチャンネルからメタデータを抽出
-    const alphaBits = extractAlphaChannelBits(pixels, width, height);
-    const alphaBytes = packBitsToBytes(alphaBits);
-    const alphaReader = new LSBExtractor(alphaBytes);
-    const alphaResult = checkMagicNumber(alphaReader);
-    
-    if (alphaResult.isValid) {
-      // データ長の読み取り
-      const dataLength = alphaReader.read32BitInteger();
-      if (dataLength !== null) {
-        // データの読み取り
-        const dataBytes = alphaReader.getNextNBytes(Math.floor(dataLength / 8));
-        
-        // 圧縮されている場合は解凍
-        if (alphaResult.isCompressed) {
-          const decompressed = await decompressGzip(dataBytes);
-          metadataText = new TextDecoder().decode(decompressed);
-        } else {
-          metadataText = new TextDecoder().decode(dataBytes);
-        }
-      }
-    }
-    
-    // アルファチャンネルでメタデータが見つからなかった場合、RGBチャンネルを試す
+    const { pixels, width, height } = decoded;
+
+    // アルファチャンネル → RGB（行優先）→ RGB（列優先）の順に試す
+    let metadataText = await readStealthText(extractAlphaChannelBits(pixels, width, height));
     if (metadataText === null) {
-      // 行優先でRGBチャンネルからメタデータを抽出
-      const rgbBits = extractRGBChannelBits(pixels, width, height);
-      const rgbBytes = packBitsToBytes(rgbBits);
-      const rgbReader = new LSBExtractor(rgbBytes);
-      const rgbResult = checkMagicNumber(rgbReader);
-      
-      if (rgbResult.isValid) {
-        // データ長の読み取り
-        const dataLength = rgbReader.read32BitInteger();
-        if (dataLength !== null) {
-          // データの読み取り
-          const dataBytes = rgbReader.getNextNBytes(Math.floor(dataLength / 8));
-          
-          // 圧縮されている場合は解凍
-          if (rgbResult.isCompressed) {
-            const decompressed = await decompressGzip(dataBytes);
-            metadataText = new TextDecoder().decode(decompressed);
-          } else {
-            metadataText = new TextDecoder().decode(dataBytes);
-          }
-        }
-      } else {
-        // 列優先でRGBチャンネルからメタデータを抽出
-        const rgbBits2 = extractRGBChannelBits(pixels, width, height, true);
-        const rgbBytes2 = packBitsToBytes(rgbBits2);
-        const rgbReader2 = new LSBExtractor(rgbBytes2);
-        const rgbResult2 = checkMagicNumber(rgbReader2);
-        
-        if (rgbResult2.isValid) {
-          // データ長の読み取り
-          const dataLength = rgbReader2.read32BitInteger();
-          if (dataLength !== null) {
-            // データの読み取り
-            const dataBytes = rgbReader2.getNextNBytes(Math.floor(dataLength / 8));
-            
-            // 圧縮されている場合は解凍
-            if (rgbResult2.isCompressed) {
-              const decompressed = await decompressGzip(dataBytes);
-              metadataText = new TextDecoder().decode(decompressed);
-            } else {
-              metadataText = new TextDecoder().decode(dataBytes);
-            }
-          }
-        }
-      }
+      metadataText = await readStealthText(extractRGBChannelBits(pixels, width, height));
     }
-    
+    if (metadataText === null) {
+      metadataText = await readStealthText(extractRGBChannelBits(pixels, width, height, true));
+    }
+
     // メタデータが見つからなかった場合
     if (metadataText === null) {
       return null;
     }
-    
+
     // メタデータをitemsフォーマットに変換して返す
     return {
       items: [
@@ -370,7 +342,7 @@ export async function parseStableDiffusionForgeMetadata(buf: ArrayBuffer, tabId?
         }
       ]
     };
-    
+
   } catch (e) {
     return null;
   }
@@ -476,8 +448,9 @@ export async function parsePngTextChunks(buf: ArrayBuffer): Promise<any> {
 
 /**
  * 画像からメタデータを取得
+ * 画像が見つからない（404）場合は例外を投げる
  */
-export async function fetchAndParseMetadata(url: string, tabId?: number): Promise<any> {
+export async function fetchAndParseMetadata(url: string): Promise<any> {
   // 画像を取得
   const res = await fetch(url, {
     // DNRでRefererは強制付与される想定
@@ -485,41 +458,46 @@ export async function fetchAndParseMetadata(url: string, tabId?: number): Promis
     cache: 'no-cache',
     mode: 'cors'
   });
-  
+
   if (!res.ok) {
     throw new Error(`画像取得に失敗: HTTP ${res.status}`);
   }
-  
+
   const buf = await res.arrayBuffer();
-  
+
   try {
     // 拡張子に基づいて解析
     let parsed;
     const urlLower = url.toLowerCase();
-    
+
     if (urlLower.endsWith('.png')) {
-      // まずNovelAIのメタデータを抽出を試みる
-        parsed = await parsePngAlphaChannel(buf);
-      
-      // NovelAIのメタデータが見つからなければStableDiffusion Forgeのメタデータを抽出
-      if (!parsed) {
-        parsed = await parseStableDiffusionForgeMetadata(buf, tabId);
+      // 画像のデコードは1回だけ行い、各解析で使い回す
+      const decoded = await decodePngPixels(buf);
+
+      if (decoded) {
+        // まずNovelAIのメタデータを抽出を試みる
+        parsed = await parsePngAlphaChannel(decoded);
+
+        // NovelAIのメタデータが見つからなければStableDiffusion Forgeのメタデータを抽出
+        if (!parsed) {
+          parsed = await parseStableDiffusionForgeMetadata(decoded);
+        }
       }
-      
+
       // どちらも見つからなければテキストチャンクを解析
       if (!parsed) {
         parsed = await parsePngTextChunks(buf);
       }
     } else {
       // PNG以外の形式の場合は何もせず処理を完了
-      return { 
-        ok: true, 
+      return {
+        ok: true,
         isNotPng: true,
-        parsed: { items: [] }, 
-        bytes: buf.byteLength 
+        parsed: { items: [] },
+        bytes: buf.byteLength
       };
     }
-    
+
     return { ok: true, parsed, bytes: buf.byteLength };
   } catch (e) {
     // エラーが発生しても空の結果を返す

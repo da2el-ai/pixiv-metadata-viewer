@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pixiv Metadata Viewer",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "pixivに掲載された画像のメタデータを表示するChrome機能拡張",
   "icons": {
       "16": "img/icon.png",
@@ -31,7 +31,6 @@
       "css": [
         "meta-badge.css",
         "meta-panel.css",
-        "meta-settings.css",
         "meta-checkbtn.css"
       ],
       "run_at": "document_idle",

@@ -3,13 +3,13 @@
  * pixivのページ上で実行され、画像の検出とUI表示を担当
  */
 import { CONFIG } from '../constants';
-import { createBadge } from './badge';
-import { showPanel, hidePanel, getCurrentMetadata, getPromptText, getOriginalText, copyTextToClipboard } from './panel';
+import { createBadge, removeBadge } from './badge';
+import { showPanel, hidePanel, getPromptText, copyTextToClipboard, getCurrentImageUrl, isPanelShown } from './panel';
 import { loadSettings, getCurrentSettings, saveSettings, Settings } from './settings';
-import { 
-  CheckedImage, 
-  hasValidMetadata, 
-  createErrorMetadata, 
+import {
+  CheckedImage,
+  hasValidMetadata,
+  createErrorMetadataFrom,
   fetchMetadata,
   getOriginalBaseUrl,
   prepareOriginalImageUrls,
@@ -18,11 +18,10 @@ import {
 
 // 状態管理
 let hoverTimer: number | null = null;
-let currentTarget: HTMLImageElement | null = null;
-let isPanelDisabledByIcon = false; // アイコンによって非表示にされたかどうかのフラグ
+let isDisplayDisabled = false; // 設定でメタデータ表示機能が無効にされているかどうか
 
-
-// checkedImagesはmetaData.tsからインポート済み
+// 取得中の画像（同じ画像を同時に取得しないため）
+const pendingChecks: Map<string, Promise<CheckedImage>> = new Map();
 
 console.log("/////////////////// PIXIV-METADATA-VIEWER");
 
@@ -34,180 +33,96 @@ function isTargetImage(url: string): boolean {
 }
 
 /**
- * 画像処理のメイン関数
+ * 画像のメタデータを取得してチェック済みリストに登録
+ * チェック済みならキャッシュを返す
  */
-async function processImage(imgElement: HTMLImageElement): Promise<void> {
-  // アイコンによって非表示にされている場合は処理をスキップ
-  if (isPanelDisabledByIcon) {
-    return;
+async function getCheckedImage(imgUrl: string): Promise<CheckedImage> {
+  const cached = checkedImages.get(imgUrl);
+  if (cached) {
+    return cached;
   }
 
-  try {
-    const imgUrl = imgElement.src;
+  // 取得中なら同じ結果を待つ
+  const pending = pendingChecks.get(imgUrl);
+  if (pending) {
+    return pending;
+  }
 
-    // チェック済みリストを確認
-    if (checkedImages.has(imgUrl)) {
-
-      const checkedImage = checkedImages.get(imgUrl)!;
-      
-      // メタデータがある場合はバッジを付ける
-      if (checkedImage.hasMetadata) {
-        // console.log("[PMV] ホバー: チェック済み画像、バッジを付与:", imgUrl);
-        createBadge(imgElement);
-      }
-      
-      // キャッシュされたメタデータがある場合はそれを使用
-      if(checkedImage.metadata){
-        showPanel(checkedImage.metadata);
-        return;
-      }
-
-      // ここでメタデータを再取得する必要がある
-      const originalBaseUrl = checkedImage.baseUrl;
-      const originalImages = prepareOriginalImageUrls(originalBaseUrl);
-      
-      if (originalImages.length > 0) {
-        
-        try {
-          const metadata = await fetchMetadata(originalImages);
-          checkedImage.metadata = metadata;
-          showPanel(metadata);
-        } catch (error) {
-          // エラーの場合は空のパネルを表示
-          const errorMetadata = createErrorMetadata(false);
-          checkedImage.metadata = errorMetadata;
-          showPanel(errorMetadata);
-        }
-      }
-      
-      return;
-    }
-    
-    // オリジナル画像URLを取得して出力
+  const task = (async (): Promise<CheckedImage> => {
     const originalBaseUrl = getOriginalBaseUrl(imgUrl);
     const originalImages = prepareOriginalImageUrls(originalBaseUrl);
-    
-    // メタデータ取得
+
+    let checked: CheckedImage;
     try {
       const metadata = await fetchMetadata(originalImages);
-      
-      // メタデータパネルを表示
-      showPanel(metadata);
-
-      // メタデータの有無を判定
-      const hasMetadata = hasValidMetadata(metadata);
-      
-      // チェック済みリストに追加
-      checkedImages.set(imgUrl, {
+      checked = {
         url: imgUrl,
-        hasMetadata,
+        hasMetadata: hasValidMetadata(metadata),
         baseUrl: originalBaseUrl,
         metadata
-      });
-      
-      // メタデータバッジを表示
-      if (hasMetadata) {
-        createBadge(imgElement);
-      }
-
+      };
     } catch (error) {
-      // console.log('[PMV] メタデータ取得エラー:', error);
-      
-      // エラーの場合でもパネルを表示
-      const errorMetadata = createErrorMetadata(false);
-      
-      // エラーメッセージに基づいて適切なフラグを設定
-      if (error instanceof Error && error.message && error.message.includes('HTTP 404')) {
-        // 画像が見つからない場合
-        errorMetadata.isNotPng = true;
-      }
-      
-      showPanel(errorMetadata);
-      
       // エラーの場合もチェック済みリストに追加（メタデータなしとして）
-      checkedImages.set(imgUrl, {
+      checked = {
         url: imgUrl,
         hasMetadata: false,
         baseUrl: originalBaseUrl,
-        metadata: errorMetadata
-      });
+        metadata: createErrorMetadataFrom(error)
+      };
     }
-    
-  } catch (error) {
-    // console.log('[PMV] 画像処理エラー:', error);
-    
-    // 画像処理エラーの場合でもパネルを表示
-    const errorMetadata = createErrorMetadata(true);
-    showPanel(errorMetadata);
+
+    checkedImages.set(imgUrl, checked);
+    return checked;
+  })();
+
+  pendingChecks.set(imgUrl, task);
+  try {
+    return await task;
+  } finally {
+    pendingChecks.delete(imgUrl);
   }
 }
 
 /**
- * メタデータのある画像にバッジを付ける
+ * 画像をチェックし、メタデータがあればボタンを付ける
+ * マウスホバー時と全画像チェック時の両方で使う
  */
-async function processAllImages(imgElement: HTMLImageElement): Promise<void> {
-  // アイコンによって非表示にされている場合は処理をスキップ
-  if (isPanelDisabledByIcon) {
+async function checkImage(imgElement: HTMLImageElement): Promise<void> {
+  // メタデータ表示機能が無効の場合は処理をスキップ
+  if (isDisplayDisabled) {
     return;
   }
 
   const imgUrl = imgElement.src;
-  // console.log("processAllImages", imgUrl);
-  
-  // チェック済みリストを確認
-  if (checkedImages.has(imgUrl)) {
-    const checkedImage = checkedImages.get(imgUrl)!;
-    
-    // メタデータがある場合はバッジを付ける
-    if (checkedImage.hasMetadata) {
-      // console.log("[PMV] チェック済み画像、バッジを付与:", imgUrl);
-      createBadge(imgElement);
-    } else {
-      // console.log("[PMV] チェック済み画像、メタデータなし:", imgUrl);
-    }
-    
+  const checked = await getCheckedImage(imgUrl);
+
+  // 取得中に別の画像に差し替わっていたら何もしない
+  if (imgElement.src !== imgUrl) {
     return;
   }
-  
-  // オリジナル画像URLを取得して出力
-  const originalBaseUrl = getOriginalBaseUrl(imgUrl);
-  const originalImages = prepareOriginalImageUrls(originalBaseUrl);
-  
-  try {
-    // console.log("[PMV] 画像を取得:", originalImages);
-    // メタデータ取得
-    const metadata = await fetchMetadata(originalImages);
-    // console.log("[PMV]", metadata);
-    
-    // メタデータの有無を判定
-    const hasMetadata = hasValidMetadata(metadata);
-    
-    // チェック済みリストに追加
-    checkedImages.set(imgUrl, {
-      url: imgUrl,
-      hasMetadata,
-      baseUrl: originalBaseUrl,
-      metadata
-    });
-    
-    // メタデータバッジを表示
-    if (hasMetadata) {
-      createBadge(imgElement);
-    }
-  } catch (error) {
-    // console.log("[PMV] メタデータ取得エラー:", error);
-    
-    // エラーの場合もチェック済みリストに追加（メタデータなしとして）
-    checkedImages.set(imgUrl, {
-      url: imgUrl,
-      hasMetadata: false,
-      baseUrl: originalBaseUrl,
-      metadata: createErrorMetadata(false)
-    });
+
+  if (checked.hasMetadata) {
+    createBadge(imgElement, imgUrl, onMetaButtonClick);
+  } else {
+    // 使い回された枠に前の作品のボタンが残っていれば外す
+    removeBadge(imgElement);
   }
 }
 
+/**
+ * METAボタンのクリック処理
+ * - パネル非表示、または別の画像を表示中 → その画像のメタデータを表示
+ * - 同じ画像を表示中 → パネルを閉じる
+ */
+async function onMetaButtonClick(imgUrl: string): Promise<void> {
+  if (isPanelShown() && getCurrentImageUrl() === imgUrl) {
+    hidePanel();
+    return;
+  }
 
+  const checked = await getCheckedImage(imgUrl);
+  showPanel(checked.metadata, imgUrl);
+}
 
 /**
  * ページ内の画像をチェックしてバッジを付ける
@@ -218,7 +133,7 @@ function checkImagesAndAddBadges(): void {
   topSideMenuImages.forEach(imgElement => {
     const imgUrl = (imgElement as HTMLImageElement).src;
     if (isTargetImage(imgUrl)) {
-      processAllImages(imgElement as HTMLImageElement);
+      checkImage(imgElement as HTMLImageElement);
     }
   });
 }
@@ -239,12 +154,13 @@ function applySettings(settings: Settings): void {
   // メタデータ表示機能の設定を適用
   if (settings.enableMetadataDisplay) {
     // メタデータ表示を有効化
-    isPanelDisabledByIcon = false;
+    isDisplayDisabled = false;
   } else {
-    // メタデータ表示を無効化
-    isPanelDisabledByIcon = true;
+    // メタデータ表示を無効化（パネルを閉じ、METAボタンを隠す）
+    isDisplayDisabled = true;
     hidePanel();
   }
+  document.documentElement.classList.toggle('d2-meta-disabled', isDisplayDisabled);
   
   // 全画像一括チェックの設定を適用
   // 'auto': 自動でチェック（デフォルト）
@@ -401,65 +317,48 @@ async function initialize(): Promise<void> {
     }
   }, 1000);
 
-  // 画像ホバー検出
+  // 画像ホバー検出（パネルは開かず、メタデータの有無を調べてボタンを付けるだけ）
   document.addEventListener('mouseover', (e) => {
     const target = e.target as HTMLElement;
     if (target.tagName === 'IMG') {
       const imgElement = target as HTMLImageElement;
-      const imgUrl = imgElement.src;
-      // console.log("[PMV] initialize src", imgUrl);
-      
+
       // URLパターンチェック
-      if (isTargetImage(imgUrl)) {
-        // console.log("[PMV] initialize isTarget");
+      if (isTargetImage(imgElement.src)) {
         // 前のタイマーをクリア
         if (hoverTimer) clearTimeout(hoverTimer);
-        
-        // 新しいタイマーをセット（0.5秒遅延）
+
+        // 新しいタイマーをセット
         hoverTimer = window.setTimeout(() => {
-          currentTarget = imgElement;
-          processImage(imgElement);
+          checkImage(imgElement);
         }, CONFIG.HOVER_DELAY);
       }
     }
   });
 
-  // キーボードショートカット
+  // キーボード操作
   document.addEventListener('keydown', (e: KeyboardEvent) => {
-    const settings = getCurrentSettings();
-    const shortcut = settings.copyShortcut;
-    
-    // ショートカットキーの判定
-    if (e.ctrlKey === shortcut.ctrlKey && 
-        e.shiftKey === shortcut.shiftKey && 
-        e.altKey === shortcut.altKey && 
+    // パネルが表示されているときだけ処理する
+    if (!isPanelShown()) {
+      return;
+    }
+
+    // Escでパネルを閉じる
+    if (e.key === 'Escape') {
+      hidePanel();
+      return;
+    }
+
+    // プロンプトコピーのショートカット
+    const shortcut = getCurrentSettings().copyShortcut;
+    if (e.ctrlKey === shortcut.ctrlKey &&
+        e.shiftKey === shortcut.shiftKey &&
+        e.altKey === shortcut.altKey &&
         e.key.toUpperCase() === shortcut.key.toUpperCase()) {
-      
       e.preventDefault();
-      
-      // パネルが表示されている場合のみ処理
-      const panel = document.querySelector('.d2-meta-panel[data-is-show="true"]');
-      if (panel) {
-        // プロンプトテキストをコピー
-        const text = getPromptText();
-        copyTextToClipboard(text);
-      }
+      copyTextToClipboard(getPromptText());
     }
   });
-
-  // // 画像マウスアウト検出
-  // document.addEventListener('mouseout', (e) => {
-  //   const target = e.target as HTMLElement;
-  //   if (target.tagName === 'IMG') {
-  //     // タイマーをクリア
-  //     if (hoverTimer) {
-  //       clearTimeout(hoverTimer);
-  //       hoverTimer = null;
-  //     }
-      
-  //     hidePanel();
-  //   }
-  // });
 }
 
 // 初期化実行
@@ -489,28 +388,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     document.dispatchEvent(new CustomEvent('d2-settings-changed', { detail: settings }));
     
     return true;
-  }
-  
-  // パネル表示/非表示の切り替え（旧機能）
-  if (message && message.type === 'TOGGLE_PANEL') {
-    const panel = document.querySelector('.d2-meta-panel');
-    if (panel) {
-      const isShow = panel.getAttribute('data-is-show') === 'true';
-      if (isShow) {
-        // パネルが表示されている場合は非表示にする
-        panel.setAttribute('data-is-show', 'false');
-        hidePanel();
-        // アイコンによって非表示にされたフラグをセット
-        isPanelDisabledByIcon = true;
-      } else {
-        // パネルが非表示の場合は表示する
-        // 現在のメタデータがあれば表示、なければ空のパネルを表示
-        const metadata = getCurrentMetadata() || createErrorMetadata(false);
-        showPanel(metadata);
-        // アイコンによって非表示にされたフラグを解除
-        isPanelDisabledByIcon = false;
-      }
-    }
   }
   
   // デバッグ情報の出力

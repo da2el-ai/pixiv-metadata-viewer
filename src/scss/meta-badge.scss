@@ -1,39 +1,40 @@
+// メタデータのある画像の枠線
 .d2-meta-metaimage {
     border: solid 6px #92ff66 !important;
     filter: drop-shadow(0px 0px 8px #00000086) !important;
 }
 
-.d2-meta-badge{
-    z-index: 1;
+// メタデータ表示用のMETAボタン（画像の左下に重ねる）
+.d2-meta-btn {
+    z-index: 2;
     display: block;
     position: absolute;
-    left: 4px;
-    top: 24px;
-    padding: 0 4px;
+    left: 8px;
+    bottom: 8px;
+    margin: 0;
+    padding: 0 6px;
+    border: none;
     border-radius: 4px;
-    line-height: 16px;
-    font-size: 10px;
+    line-height: 20px;
+    font-size: 11px;
     font-weight: bold;
     color: #fff;
     background-color: #00aef1;
-    animation-name: d2-meta-badge;
-    animation-duration: .5s;
-    animation-timing-function: ease-in-out;
-    animation-direction: alternate;
-    animation-iteration-count: infinite;
-    will-change: background-color;
+    box-shadow: 0 0 4px #00000086;
+    cursor: pointer;
+    transition: background-color .2s;
 
-    // // メタデータパネル固定状態
-    // &[data-active="true"]{
-    //     --d2-meta-badge--bgcolor: #cc3300;
-    // }
-}
-
-@keyframes d2-meta-badge{
-    0%{
-        background-color: #00aef1;
+    &:hover {
+        background-color: #0088c2;
     }
-    100%{
-        background-color: #badc0c;
+
+    // パネルに表示中の画像
+    &[data-active="true"] {
+        background-color: #cc3300;
+    }
+
+    // メタデータ表示機能が無効のときは隠す
+    .d2-meta-disabled & {
+        display: none;
     }
 }

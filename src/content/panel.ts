@@ -5,11 +5,56 @@
 import { CONFIG } from '../constants';
 import { escapeHtml } from './utils';
 import { extractSummary } from './parsePrompt';
-import { getCurrentSettings } from './settings';
+import { setActiveImage } from './badge';
 
 // 状態管理
 let currentMetadata: any = null;
+let currentImageUrl: string | null = null; // パネルに表示中の画像URL
 let hideTimer: number | null = null;
+
+// パネルの位置と高さ（端末ごとに chrome.storage.local へ保存）
+interface PanelLayout {
+  position: 'top' | 'bottom';
+  height: number | null; // px。null は既定の高さ
+}
+const PANEL_LAYOUT_KEY = 'panelLayout';
+let panelLayout: PanelLayout = { position: 'bottom', height: null };
+
+/**
+ * 保存されたパネルの位置と高さを読み込む
+ */
+function loadPanelLayout(): void {
+  chrome.storage.local.get(PANEL_LAYOUT_KEY, (result) => {
+    if (result[PANEL_LAYOUT_KEY]) {
+      panelLayout = { ...panelLayout, ...result[PANEL_LAYOUT_KEY] };
+    }
+    // 読み込み前にパネルが作られていた場合も反映する
+    const panel = document.querySelector('.d2-meta-panel') as HTMLElement | null;
+    if (panel) {
+      applyPanelLayout(panel);
+    }
+  });
+}
+
+/**
+ * パネルの位置と高さを保存する
+ */
+function savePanelLayout(): void {
+  chrome.storage.local.set({ [PANEL_LAYOUT_KEY]: panelLayout });
+}
+
+/**
+ * パネルに位置と高さを反映する
+ */
+function applyPanelLayout(panel: HTMLElement): void {
+  panel.setAttribute('data-position', panelLayout.position);
+  panel.querySelector('.d2-meta-panel__nav-btn--position')?.setAttribute('data-position', panelLayout.position);
+  if (panelLayout.height) {
+    panel.style.height = `${panelLayout.height}px`;
+  }
+}
+
+loadPanelLayout();
 
 /**
  * テキストをクリップボードにコピーする
@@ -53,7 +98,6 @@ function createPanel(): HTMLElement {
   // パネル要素を作成
   const panel = document.createElement('div');
   panel.className = 'd2-meta-panel';
-  panel.setAttribute('data-position', 'bottom');
   
   // リサイズハンドル：上
   const resizeHandleTop = document.createElement('div');
@@ -72,17 +116,10 @@ function createPanel(): HTMLElement {
   positionButton.classList.add('d2-meta-panel__nav-btn', 'd2-meta-panel__nav-btn--position');
   positionButton.title = '位置変更';
   positionButton.addEventListener('click', () => {
-    const panel = document.querySelector('.d2-meta-panel');
-    if (panel) {
-      const currentPosition = panel.getAttribute('data-position');
-      if (currentPosition === 'top') {
-        panel.setAttribute('data-position', 'bottom');
-        positionButton.setAttribute('data-position', 'bottom');
-      } else {
-        panel.setAttribute('data-position', 'top');
-        positionButton.setAttribute('data-position', 'top');
-      }
-    }
+    // 上下を切り替えて保存
+    panelLayout.position = panelLayout.position === 'top' ? 'bottom' : 'top';
+    applyPanelLayout(panel);
+    savePanelLayout();
   });
   navContainer.appendChild(positionButton);
 
@@ -193,8 +230,15 @@ function createPanel(): HTMLElement {
     document.removeEventListener('mousemove', resizePanelTop);
     document.removeEventListener('mousemove', resizePanelBottom);
     document.removeEventListener('mouseup', stopResize);
+
+    // リサイズ後の高さを保存
+    panelLayout.height = parseInt(getComputedStyle(panel).height, 10);
+    savePanelLayout();
   }
-  
+
+  // 保存された位置と高さを反映
+  applyPanelLayout(panel);
+
   document.body.appendChild(panel);
   return panel;
 }
@@ -263,8 +307,9 @@ function renderPanelContent(panel: HTMLElement, metadata: any): void {
 
 /**
  * パネルを表示
+ * imageUrl はどの画像のメタデータかを示す（ボタンの強調表示と開閉判定に使う）
  */
-export function showPanel(metadata: any): void {
+export function showPanel(metadata: any, imageUrl: string | null = null): void {
   
   // パネルを作成または取得
   const panel = createPanel();
@@ -283,12 +328,18 @@ export function showPanel(metadata: any): void {
   
   // 状態更新
   currentMetadata = metadata;
+  currentImageUrl = imageUrl;
+  setActiveImage(imageUrl);
 }
 
 /**
  * パネルを非表示
  */
 export function hidePanel(): void {
+  // 表示中の画像をすぐに解除する（直後のボタン操作で正しく判定するため）
+  currentImageUrl = null;
+  setActiveImage(null);
+
   // 非表示タイマーをセット
   if (hideTimer) clearTimeout(hideTimer);
   
@@ -306,4 +357,18 @@ export function hidePanel(): void {
  */
 export function getCurrentMetadata(): any {
   return currentMetadata;
+}
+
+/**
+ * パネルに表示中の画像URLを取得（非表示なら null）
+ */
+export function getCurrentImageUrl(): string | null {
+  return currentImageUrl;
+}
+
+/**
+ * パネルが表示中かどうか
+ */
+export function isPanelShown(): boolean {
+  return document.querySelector('.d2-meta-panel[data-is-show="true"]') !== null && hideTimer === null;
 }

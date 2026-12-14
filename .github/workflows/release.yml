@@ -1,0 +1,74 @@
+# バージョンタグ（例: 1.8.0）が push されたら、拡張機能をビルドして GitHub Release に zip を添付する
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@v4
+
+      - name: Node.js のセットアップ
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: 依存パッケージのインストール
+        run: npm ci
+
+      - name: ビルド
+        run: npm run build
+
+      - name: タグと manifest のバージョンが一致するか確認
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION=$(node -p "require('./dist/manifest.json').version")
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "::error::タグ（$TAG）と manifest.json の version（$VERSION）が一致しません"
+            exit 1
+          fi
+
+      - name: zip を作成
+        run: |
+          # 展開すると pixiv-metadata-viewer/ フォルダができる形にする
+          mkdir -p release
+          cp -r dist release/pixiv-metadata-viewer
+          # ソースマップは利用者に不要なので除く
+          find release/pixiv-metadata-viewer -name '*.map' -delete
+          cd release
+          zip -r "pixiv-metadata-viewer-${GITHUB_REF_NAME}.zip" pixiv-metadata-viewer
+
+      - name: README の最新の更新履歴からリリースノートを作成
+        run: |
+          # 「## 更新履歴」直下の最初の日付の項目だけを取り出す
+          awk '
+            /^## 更新履歴/ { in_history = 1; next }
+            in_history && /^## / { exit }
+            in_history && /^- / {
+              if (found) exit
+              found = 1
+              print "更新日: " substr($0, 3)
+              print ""
+              next
+            }
+            found && /^  - / { sub(/^  /, ""); print }
+          ' README.md > release-notes.md
+          cat release-notes.md
+
+      - name: GitHub Release を作成
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "release/pixiv-metadata-viewer-${GITHUB_REF_NAME}.zip" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md

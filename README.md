@@ -2,14 +2,6 @@
 
 pixivのPNG画像に埋め込まれたメタデータ（プロンプトなど）を表示する Chrome 機能拡張。
 
-## インストール方法
-
-`dist/` フォルダをChromeの機能拡張管理画面にドロップする。
-
-### アップデート方法
-
-機能拡張管理画面から削除し、その後インストールし直す。
-
 ## 機能概要
 
 - PNGInfo、NovelAI、StableDiffusion Forge/reForge の埋め込みメタデータを表示
@@ -27,9 +19,52 @@ pixivのPNG画像に埋め込まれたメタデータ（プロンプトなど）
 - パネルの位置（上部・下部）と高さは保存され、次回も同じ状態で表示
 - 機能拡張アイコンをクリックすると設定パネル表示
 
+## インストール方法
+
+1. [Releases](https://github.com/da2el-ai/pixiv-metadata-viewer/releases) を開き、最新バージョンの `pixiv-metadata-viewer-x.x.x.zip` をダウンロードする
+2. zip を展開する（`pixiv-metadata-viewer` フォルダができる）
+3. Chrome のアドレスバーに `chrome://extensions` と入力して、機能拡張の管理画面を開く
+4. 右上の「デベロッパー モード」を ON にする
+5. 展開した `pixiv-metadata-viewer` フォルダを管理画面にドロップする
+   - ドロップできない場合は、「パッケージ化されていない拡張機能を読み込む」ボタンから同じフォルダを選ぶ
+
+展開したフォルダは、インストール後も削除・移動しないでください（Chrome はこのフォルダから機能拡張を読み込みます）。
+
+### アップデート方法
+
+1. 新しいバージョンの zip をダウンロードして展開する
+2. 機能拡張の管理画面で古い Pixiv Metadata Viewer を削除する
+3. 新しいフォルダを管理画面にドロップする
+
+## 開発者向け
+
+### ビルド
+
+```bash
+npm install
+npm run build
+```
+
+`dist/` に機能拡張が出力される。`dist/` は Git の管理対象外。
+
+### リリース方法
+
+1. `package.json` と `public/manifest.json` の `version` を上げる
+2. README の更新履歴に追記する（最新の日付の項目がリリースノートになる）
+3. コミットして、バージョンと同じ名前のタグ（例: `1.8.0`、`v` は付けない）を push する
+
+```bash
+git tag 1.8.0
+git push origin main 1.8.0
+```
+
+GitHub Actions（`.github/workflows/release.yml`）がビルドし、zip を添付した Release を作成する。タグと `manifest.json` の `version` が一致しない場合は失敗する。
+
+
 ## 更新履歴
 
 - 2026/12/14
+  - GitHub の Releases から zip でインストールできるようにした
   - マウスホバーでパネルを表示するのをやめ、「META」ボタンのクリックで表示するように変更
   - Esc キーでパネルを閉じられるようにした
   - パネルの位置と高さを保存するようにした

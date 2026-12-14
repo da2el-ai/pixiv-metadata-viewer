@@ -20,8 +20,9 @@ yarn-error.log*
 *.sw?
 
 !.gitignore
+.claude/
 .clinerules*/
 .sample/
 memory-bank/
-dist/_metadata/generated_indexed_rulesets
+dist/
 icon-assets
